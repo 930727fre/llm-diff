@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Diff</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8; --card: #fff; --ink: #1d1f23; --mute: #6b7280; --line: #e3e5e9;
+    --accent: #2563eb; --good: #16a34a; --warn: #d97706;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1a1d22; --ink: #e6e8eb; --mute: #9aa1ab; --line: #2b3038; --accent: #60a5fa; --good: #4ade80; --warn: #fbbf24; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--mute); margin: 0 0 20px; font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  label.t { display: block; font-size: 13px; font-weight: 600; color: var(--mute); margin-bottom: 6px; }
+  textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit;
+             font: 13.5px/1.6 ui-monospace, SFMono-Regular, Menlo, "PingFang TC", monospace; padding: 10px; resize: vertical; }
+  textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #a, #b { height: 240px; }
+  .out { margin-top: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 10px; }
+  select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; }
+  .chk { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+  #copy { margin-left: auto; font: inherit; font-weight: 600; padding: 7px 18px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+  #copy:disabled { opacity: .4; cursor: default; }
+  #out { height: 260px; }
+  .stat { margin-top: 8px; font-size: 14px; color: var(--mute); }
+  .stat b { color: var(--good); }
+  .stat b.warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>LLM Diff</h1>
+  <p class="sub">貼上 LLM 給的原版和你的修改版，只把改動的地方貼回聊天。</p>
+
+  <div class="grid">
+    <div class="card"><label class="t" for="a">原版（LLM 給的）</label><textarea id="a" spellcheck="false"></textarea></div>
+    <div class="card"><label class="t" for="b">我的修改版</label><textarea id="b" spellcheck="false"></textarea></div>
+  </div>
+
+  <div class="card out">
+    <div class="bar">
+      <select id="mode" aria-label="比對方式">
+        <option value="auto">自動判斷</option>
+        <option value="text">文章：以字句比對</option>
+        <option value="line">程式碼：以整行比對</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="useh" checked> 附開頭說明（同一個對話第一次用就好）</label>
+      <button id="copy" disabled>複製</button>
+    </div>
+    <textarea id="out" readonly spellcheck="false" placeholder="結果會出現在這裡"></textarea>
+    <div class="stat" id="info"></div>
+  </div>
+</main>
+
+<script src="diff.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const HEADER = '我改了你上一版，以下只列出修改處（SEARCH 換成 REPLACE，其餘不變）：';
+
+  // 粗估 token：中日韓字元約 1 token／字，其他約 4 字元／token
+  const tokens = s => {
+    let cjk = 0, other = 0;
+    for (const ch of s) /[⺀-鿿豈-﫿＀-￯　-〿]/.test(ch) ? cjk++ : other++;
+    return Math.round(cjk + other / 4);
+  };
+
+  function run() {
+    const A = $('a').value, B = $('b').value;
+    const mode = $('mode').value === 'auto' ? (looksLikeCode(A) ? 'line' : 'text') : $('mode').value;
+    const hunks = makeHunks(A, B, mode);
+    $('copy').disabled = !hunks.length;
+    if (!hunks.length) { $('out').value = ''; $('info').textContent = A && A === B ? '兩邊相同，沒有修改。' : ''; return; }
+
+    const out = render(hunks, $('useh').checked ? HEADER : '');
+    $('out').value = out;
+    const full = tokens(B), d = tokens(out), save = Math.round((1 - d / full) * 100);
+    const how = mode === 'line' ? '整行' : '字句';
+    $('info').innerHTML = `${hunks.length} 處修改（${how}比對）· 貼全文約 ${full} tokens → 貼修改約 ${d} tokens · ` +
+      (save > 0 ? `<b>省 ${save}%</b>` : `<b class="warn">比全文還多，這次直接貼全文吧</b>`);
+  }
+
+  let t;
+  ['a', 'b'].forEach(id => $(id).addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 150); }));
+  $('mode').addEventListener('change', run);
+  $('useh').addEventListener('change', run);
+  $('copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('out').value); }
+    catch (e) { $('out').select(); document.execCommand('copy'); }
+    $('copy').textContent = '已複製';
+    setTimeout(() => { $('copy').textContent = '複製'; }, 1500);
+  });
+}
+</script>
+</body>
+</html>
