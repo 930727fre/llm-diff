@@ -67,8 +67,8 @@
 <script>
 {
   const $ = id => document.getElementById(id);
-  const HEADER = '我改了你上一版，以下只列出修改處（SEARCH 換成 REPLACE，其餘不變）：';
-
+  const HEADER = '我改了你上一版，以下只列出修改處（SEARCH 換成 REPLACE，其餘不變；比對 SEARCH 時忽略空白與換行的差異）：';
+  
   // 粗估 token：中日韓字元約 1 token／字，其他約 4 字元／token
   const tokens = s => {
     let cjk = 0, other = 0;
