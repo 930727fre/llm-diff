@@ -78,6 +78,18 @@ test('text: INSERT BEFORE when there is nothing on the left', () => {
   const e = check(PROSE, '前言：' + PROSE, 'text');
   assert.deepEqual(kinds(e), ['insert-before']);
 });
+const PAGE = 'Organizers\nAlice Chen and Bob Lin, Example University.\nSponsors\nSome Foundation: compute resources for teams.\nACME Corp\n';
+test('text: whole-line delete uses DELETE LINES (regression)', () => {
+  const e = check(PAGE, PAGE.replace('Alice Chen and Bob Lin, Example University.\n', '').replace('Some Foundation: compute resources for teams.\n', ''), 'text');
+  assert.deepEqual(kinds(e), ['delete', 'delete']);
+  assert.ok(e.every(x => x.lines));
+});
+test('text: whole-line insert uses INSERT LINES', () => {
+  const e = check(PAGE, PAGE.replace('Sponsors\n', 'Sponsors\nNew Sponsor Inc.: travel grants.\n'), 'text');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].kind, 'insert');
+  assert.equal(e[0].lines, true);
+});
 const CODE_A = 'function add(a, b) {\n  return a + b;\n}\n\nfunction mul(a, b) {\n  return a * b;\n}\n';
 test('line: INSERT LINES', () => {
   const e = check(CODE_A, CODE_A.replace('  return a * b;', '  console.log("mul");\n  return a * b;'), 'line');

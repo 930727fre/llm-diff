@@ -173,24 +173,27 @@ function makeEdits(A0, B0, mode) {
     const out = [];
     const coreOld = strA(r.aS, r.aE), coreNew = strB(r.bS, r.bE);
     const lines = mode === 'line';
+    // whole-line changes can also use the LINES forms in text mode
+    const atLineStart = r.aS === 0 || A[r.aS - 1] === '\n';
+    const lineOpts = lines ? [true] : (atLineStart && (coreOld || coreNew).endsWith('\n') ? [false, true] : [false]);
 
-    // DELETE: the deleted text itself is the key
-    if (!coreNew && coreOld) {
-      const key = lines ? coreOld.replace(/\n$/, '') : coreOld;
-      const e = { kind: 'delete', lines, key, s: r.aS, t: r.aE };
-      if (goodKey(key) && ok(e)) out.push(e);
-    }
-    // INSERT AFTER / BEFORE: grow an anchor on one side only
-    if (!coreOld && coreNew) {
-      const text = lines ? coreNew.replace(/\n$/, '') : coreNew;
-      if (!lines || (r.aS > 0 && A[r.aS - 1] === '\n') || r.aS === 0) {
-        // after: anchor ends at the insertion point (line mode: excludes the newline before it)
-        const end = lines ? r.aS - 1 : r.aS;
+    for (const L of lineOpts) {
+      // DELETE: the deleted text itself is the key
+      if (!coreNew && coreOld) {
+        const key = L ? coreOld.replace(/\n$/, '') : coreOld;
+        const e = { kind: 'delete', lines: L, key, s: r.aS, t: r.aE };
+        if (goodKey(key) && ok(e)) out.push(e);
+      }
+      // INSERT AFTER / BEFORE: grow an anchor on one side only
+      if (!coreOld && coreNew && (!L || atLineStart)) {
+        const text = L ? coreNew.replace(/\n$/, '') : coreNew;
+        // after: anchor ends at the insertion point (LINES: excludes the newline before it)
+        const end = L ? r.aS - 1 : r.aS;
         for (let s = end, cross = false, k = 0; end > 0 && s !== null && k < 100000; k++) {
           const ns = stepL(s, cross);
           if (ns === null) { if (cross) break; cross = true; continue; }
           s = ns;
-          const e = { kind: 'insert', lines, pos: 'after', key: strA(s, end), text, s, t: r.aS };
+          const e = { kind: 'insert', lines: L, pos: 'after', key: strA(s, end), text, s, t: r.aS };
           if (goodKey(e.key)) { if (ok(e)) out.push(e); break; }
         }
         // before: anchor starts at the insertion point
@@ -198,7 +201,7 @@ function makeEdits(A0, B0, mode) {
           const nt = stepR(t, cross);
           if (nt === null) { if (cross) break; cross = true; continue; }
           t = nt;
-          const e = { kind: 'insert', lines, pos: 'before', key: strA(r.aS, t), text, s: r.aS, t };
+          const e = { kind: 'insert', lines: L, pos: 'before', key: strA(r.aS, t), text, s: r.aS, t };
           if (goodKey(e.key)) { if (ok(e)) out.push(e); break; }
         }
       }
