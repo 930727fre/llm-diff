@@ -3,51 +3,29 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeHunks, render, looksLikeCode } = require('../diff.js');
+const { makeEdits, render, parse, apply, looksLikeCode, tokens } = require('../diff.js');
 
 // ---------- helpers ----------
 const norm = s => s.replace(/\s+/g, ' ').trim();
-function countExact(hay, needle) {
-  if (needle === '') return hay === '' ? 1 : Infinity; // empty SEARCH only valid for an empty original
-  let c = 0, i = hay.indexOf(needle);
-  while (i !== -1) { c++; i = hay.indexOf(needle, i + 1); }
-  return c;
-}
-// Parse the rendered text back into hunks, the way an LLM would read it.
-function parse(out) {
-  const re = /<<<<<<< SEARCH\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> REPLACE/g;
-  const res = []; let m;
-  while ((m = re.exec(out))) res.push({ old: m[1].replace(/\n$/, ''), neu: m[2].replace(/\n$/, '') });
-  return res;
-}
-// Apply hunks to A by locating each SEARCH once in the ORIGINAL text.
-function apply(A, hunks) {
-  const spans = hunks.map(h => {
-    assert.equal(countExact(A, h.old), 1, `SEARCH not unique/absent: ${JSON.stringify(h.old)}`);
-    const s = A.indexOf(h.old);
-    return { s, e: s + h.old.length, neu: h.neu };
-  }).sort((x, y) => x.s - y.s);
-  for (let i = 1; i < spans.length; i++) assert.ok(spans[i].s >= spans[i - 1].e, 'hunks overlap');
-  let out = '', pos = 0;
-  for (const sp of spans) { out += A.slice(pos, sp.s) + sp.neu; pos = sp.e; }
-  return out + A.slice(pos);
-}
-// Full check: raw hunks apply exactly; rendered text parses and applies too.
+const countNorm = (hay, needle) => { const h = norm(hay), n = norm(needle); let c = 0, i = h.indexOf(n); while (n && i !== -1) { c++; i = h.indexOf(n, i + 1); } return c; };
+const eof = x => x.replace(/\n$/, '');   // a trailing-newline change at end of file isn't expressible; ignore it
+
+// Full check: every key is unique (ignoring whitespace), and the rendered text,
+// parsed back the way an LLM would read it, applies to A and gives B.
 function check(A, B, mode) {
-  const hunks = makeHunks(A, B, mode);
-  if (A === B) { assert.equal(hunks.length, 0); return hunks; }
-  assert.ok(hunks.length > 0, 'no hunks for different texts');
-  for (const h of hunks) {
-    if (A.length) assert.equal(countExact(norm(A), norm(h.old)), 1, `not unique ignoring whitespace: ${JSON.stringify(h.old)}`);
-  }
-  assert.equal(apply(A, hunks), B, 'raw hunks do not reproduce B');
-  const parsed = parse(render(hunks, 'header'));
-  assert.equal(parsed.length, hunks.length, 'rendered block count mismatch');
-  // Known limitation: the text format can't express a trailing-newline change at end of file.
-  const eof = x => x.replace(/\n$/, '');
-  assert.equal(eof(apply(A, parsed)), eof(B), 'rendered output does not reproduce B');
-  return hunks;
+  const edits = makeEdits(A, B, mode);
+  if (A === B) { assert.equal(edits.length, 0); return edits; }
+  assert.ok(edits.length > 0, 'no edits for different texts');
+  if (A) for (const e of edits) assert.equal(countNorm(A, e.key), 1, `key not unique ignoring whitespace: ${JSON.stringify(e.key)}`);
+  const out = render(edits, 'header');
+  const parsed = parse(out);
+  assert.equal(parsed.length, edits.length, 'rendered block count mismatch');
+  const got = apply(A, parsed);
+  assert.notEqual(got, null, 'rendered edits do not apply');
+  assert.equal(eof(got), eof(B), 'rendered output does not reproduce B');
+  return edits;
 }
+const kinds = es => es.map(e => e.kind === 'insert' ? `insert-${e.pos}` : e.kind);
 
 // seeded RNG
 function rng(seed) { let s = seed % 2147483647 || 1; return () => (s = s * 16807 % 2147483647) / 2147483647; }
@@ -60,25 +38,63 @@ const UART_A = fs.readFileSync(path.join(__dirname, 'fixtures', 'uart_tx_origina
 const UART_B = fs.readFileSync(path.join(__dirname, 'fixtures', 'uart_tx_modified.v'), 'utf8');
 
 // ---------- examples ----------
-test('letter example: 4 sentence-level hunks', () => {
-  const h = check(LETTER, LETTER_B, 'text');
-  assert.equal(h.length, 4);
-  assert.deepEqual(h[3], { old: '學生 ○○○ 敬上', neu: 'Best regards, 小明' });
+test('letter example: insert + 3 modifies, keys without needless context', () => {
+  const e = check(LETTER, LETTER_B, 'text');
+  assert.deepEqual(kinds(e), ['insert-after', 'modify', 'modify', 'modify']);
+  assert.ok(e[0].key.endsWith('老師您好，') && e[0].text === '我是小明');
+  assert.equal(e[2].key, '目前都在不同系所');
+  assert.equal(e[3].key, '學生 ○○○ 敬上');
 });
 
-test('verilog example: 3 line-level hunks, whole lines only', () => {
-  const h = check(UART_A, UART_B, 'line');
-  assert.equal(h.length, 3);
-  for (const x of h) {
-    const s = UART_A.indexOf(x.old);
-    assert.ok(s === 0 || UART_A[s - 1] === '\n', 'hunk does not start at a line start');
+test('verilog example: whole-line edits, one line insert', () => {
+  const e = check(UART_A, UART_B, 'line');
+  assert.equal(e.length, 3);
+  assert.equal(e.filter(x => x.kind === 'insert' && x.lines).length, 1);
+  for (const x of e) {
+    const s = UART_A.indexOf(x.key);
+    assert.ok(s === 0 || UART_A[s - 1] === '\n', 'key does not start at a line start');
   }
 });
 
 test('verilog: deleted line that differs from another only by indentation gets context', () => {
-  const h = check(UART_A, UART_B, 'line');
-  const del = h.find(x => x.old.includes("o_tx_done   <= 1'b1;"));
-  assert.ok(del.old.split('\n').length >= 2, 'deleted line should carry a context line');
+  const e = check(UART_A, UART_B, 'line');
+  const del = e.find(x => x.key.includes("o_tx_done   <= 1'b1;"));
+  assert.equal(del.kind, 'modify');
+  assert.ok(del.key.split('\n').length >= 2, 'deleted line should carry a context line');
+});
+
+test('savings: both examples well under the full text', () => {
+  assert.ok(tokens(render(makeEdits(LETTER, LETTER_B, 'text'), '')) < tokens(LETTER_B) * 0.5);
+  assert.ok(tokens(render(makeEdits(UART_A, UART_B, 'line'), '')) < tokens(UART_B) * 0.2);
+});
+
+// ---------- each edit type ----------
+const PROSE = '第一段說明這個工具的用途。\n第二段講怎麼使用它，步驟很簡單。\n第三段是一些補充的注意事項。\n';
+test('text: DELETE when the deleted text is itself unique', () => {
+  const e = check(PROSE, PROSE.replace('，步驟很簡單', ''), 'text');
+  assert.deepEqual(kinds(e), ['delete']);
+});
+test('text: INSERT BEFORE when there is nothing on the left', () => {
+  const e = check(PROSE, '前言：' + PROSE, 'text');
+  assert.deepEqual(kinds(e), ['insert-before']);
+});
+const CODE_A = 'function add(a, b) {\n  return a + b;\n}\n\nfunction mul(a, b) {\n  return a * b;\n}\n';
+test('line: INSERT LINES', () => {
+  const e = check(CODE_A, CODE_A.replace('  return a * b;', '  console.log("mul");\n  return a * b;'), 'line');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].kind, 'insert');
+  assert.equal(e[0].lines, true);
+});
+test('line: DELETE LINES when the line is unique', () => {
+  const A = CODE_A.replace('  return a * b;', '  console.log("debug mul");\n  return a * b;');
+  const e = check(A, CODE_A, 'line');
+  assert.deepEqual(kinds(e), ['delete']);
+  assert.equal(e[0].lines, true);
+});
+test('modify falls back to context when the changed text repeats', () => {
+  const A = 'x = 1\ny = 1\nz = 1\n';
+  const e = check(A, 'x = 1\ny = 2\nz = 1\n', 'line');
+  assert.ok(e[0].key.includes('\n'), 'should carry a neighbouring line');
 });
 
 test('auto detection', () => {
@@ -89,7 +105,7 @@ test('auto detection', () => {
 
 // ---------- edge cases ----------
 for (const mode of ['text', 'line']) {
-  test(`[${mode}] identical texts -> no hunks`, () => check(LETTER, LETTER, mode));
+  test(`[${mode}] identical texts -> no edits`, () => check(LETTER, LETTER, mode));
   test(`[${mode}] empty original`, () => check('', '全新內容\n第二行', mode));
   test(`[${mode}] delete everything`, () => check('abc\ndef\n', '', mode));
   test(`[${mode}] change at very start / very end`, () => {
@@ -164,7 +180,7 @@ test('large file: 5000 lines, 3 edits, under 1s and compact', () => {
   const L = [...lines]; L[10] += ' // fix'; L[2500] = '    assign w2500 = 0;'; L.splice(4000, 1);
   const B = L.join('\n') + '\n';
   const t0 = Date.now();
-  const h = check(A, B, 'line');
+  const e = check(A, B, 'line');
   assert.ok(Date.now() - t0 < 1000, 'too slow');
-  assert.ok(render(h, '').length < 600, 'output not compact');
+  assert.ok(render(e, '').length < 600, 'output not compact');
 });
