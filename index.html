@@ -67,7 +67,7 @@
 <script>
 {
   const $ = id => document.getElementById(id);
-  const HEADER = '我改了你上一版，以下只列出修改處，其餘不變。SEARCH/REPLACE：把 SEARCH 換成 REPLACE；DELETE：刪除該段；INSERT AFTER/BEFORE：緊接在該段之後／之前插入 ======= 下面的內容；有 LINES 的表示以整行為單位（插入或刪除的是整行）。比對時忽略空白與換行的差異，新內容照原樣使用：';
+  const HEADER = '以下只列出我對你上一版的修改，其餘不變（定位時忽略空白差異）：';
   // tokens() 來自 diff.js：粗估中日韓字元約 1 token／字，其他約 4 字元／token
 
   function run() {
